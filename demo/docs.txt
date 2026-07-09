@@ -1,0 +1,406 @@
+=== TOKEN & OUTPUT ECONOMY RULES ===
+- Never run a command that can produce long, repetitive streaming output (e.g.
+  `docker pull`, `docker compose up` when an image isn't cached yet, `docker logs -f`,
+  verbose build tools) without redirecting/limiting it. Always pipe to `tail -n 20`
+  (or similar) or use a quiet/no-progress flag, so only the final result appears in
+  context.
+- Before running `docker compose up` for any service, first run `docker pull <image>`
+  separately in the background or confirm the image is already cached, so the compose
+  command itself doesn't stream a full image-download log.
+- When running diagnostic commands (docker ps, inspect, port checks, netstat, etc.),
+  run the minimum number needed to identify the issue — don't run overlapping checks
+  "just in case."
+- When something fails, form a hypothesis first, then run one targeted command to
+  confirm it, rather than running several exploratory commands in sequence.
+- Summarize long tool outputs in your own words in the chat response instead of
+  quoting them back in full.
+- Prefer running background/long tasks with output written to a log file, then read
+  only the last N lines, rather than streaming full output into the conversation.
+- Keep this section itself concise — do not let it grow beyond ~15 lines.
+
+=== PROJECT OVERVIEW ===
+- Name: Sales Management System
+- Goal: Build an online sales management system consisting of two parts:
+  - Customer Frontend (browse and purchase products)
+  - Admin Backend (manage products, orders, customers, and revenue statistics)
+  This is a university course project and will run locally using Docker.
+- Tech Stack:
+  - Frontend: ReactJS, Axios, React Router, TailwindCSS/Bootstrap
+  - Backend: Java 21 (JDK 21 toolchain, locked-in config as of session 3 — supersedes earlier "Java 17" note), Spring Boot 4.1.0, Gradle, package com.example.demo. Spring Security (JWT) not added yet (planned Day 2). Spring Data JPA added and in use.
+  - Database: MySQL 8, db name sales_db, local dev user/pass root/123456, host port 3307 -> container 3306 (locked-in config)
+  - Deployment: Docker + Docker Compose (localhost). MySQL service defined in demo/docker-compose.yml as of session 3; frontend/backend services not added yet.
+  - Tools: Postman (API testing) — skeleton collection created session 3, Git/GitHub
+- Architecture Summary:
+  Three-tier architecture with three separate Docker containers:
+  - frontend container: React application served by Nginx (3000:80)
+  - backend container: Spring Boot REST API (8080:8080)
+  - database container: MySQL 8 (3306:3306) with persistent volume
+
+  Communication flow:
+  ReactJS (Client)
+      → HTTP/JSON
+  Spring Boot REST API
+      → JPA/Hibernate
+  MySQL
+
+  Authentication:
+  JWT token in the Authorization header with Role-Based Access Control (RBAC).
+
+  Run the entire system using:
+  docker-compose up --build
+
+=== CURRENT STATUS ===
+- Done:
+  - SRS and project schedule.
+  - Day 1 foundation tasks (BE-01, BE-02, TEST-01), session 3 (10/07/2026):
+    - Gradle project reconfigured: Java toolchain bumped 17 -> 21, dependencies added (spring-boot-starter-web, spring-boot-starter-data-jpa, spring-boot-starter-validation, com.mysql:mysql-connector-j, lombok). foojay-resolver-convention plugin added to settings.gradle so Gradle auto-provisions JDK 21 (only JDK 17 is installed on this machine locally).
+    - demo/docker-compose.yml written: single `mysql` service (mysql:8 image, container sales_mysql, db sales_db, root/123456, port 3307:3306, named volume mysql_data, healthcheck via mysqladmin ping).
+    - demo/src/main/resources/application.properties updated: server.port=8080, MySQL datasource pointed at jdbc:mysql://localhost:3307/sales_db, spring.jpa.hibernate.ddl-auto=update, show-sql=true.
+    - Entities created under com.example.demo.entity: User, Category, Product, plus enums Role (CUSTOMER/STAFF/ADMIN), UserStatus (ACTIVE/LOCKED), ProductStatus (ACTIVE/INACTIVE). Fields match DATABASE SCHEMA section exactly (see that section + KEY DECISIONS for the status/role modeling choices).
+    - Postman collection skeleton created at demo/postman/SalesManagementSystem.postman_collection.json with empty folders: Auth, Category, Product, Cart, Order, Review, Statistics.
+    - Verified end-to-end: started sales_mysql via docker compose, ran `./gradlew bootRun` locally (JDK 21 auto-downloaded successfully), confirmed HikariCP connected, Hibernate auto-created categories/products/users tables with correct columns, unique constraints (categories.name, products.name, users.email) and FK (products.category_id -> categories.id). Confirmed via `docker exec sales_mysql mysql ... SHOW TABLES/DESCRIBE`. App and gradlew launcher processes stopped after verification; sales_mysql container left running (see KNOWN ISSUES for how to stop it).
+- In Progress:
+  None.
+- Not Started:
+  - Day 2+: JWT auth API, RBAC, Category/Product/Cart/Order/Customer/Statistics/Review APIs (no repository, service, or controller classes exist yet — Day 1 was entities only, by design).
+  - Entire Frontend.
+  - Backend/Frontend Dockerfiles and the full 3-service docker-compose (only the mysql service exists so far).
+  - carts/cart_items, orders, order_details, reviews entities (scheduled for their respective feature days per PLANNED SCHEDULE, not part of Day 1's BE-02 scope).
+
+=== FILE / MODULE MAP ===
+Planned target structure (not fully built yet):
+- /backend (currently just demo/ directly — see KNOWN ISSUES)
+  Spring Boot source code: controller / service / repository / entity / config / Dockerfile
+- /frontend
+  ReactJS source code: components / pages / services (API calls) / Dockerfile
+- docker-compose.yml
+  Will eventually define and connect frontend, backend, and MySQL services (currently only MySQL).
+
+Actual current layout (as of session 3, Day 1 done):
+- demo/build.gradle — Gradle config: Java 21 toolchain, Spring Boot 4.1.0, deps: spring-boot-starter-web, spring-boot-starter-data-jpa, spring-boot-starter-validation, mysql-connector-j, lombok, spring-boot-starter-test.
+- demo/settings.gradle — rootProject 'demo' + foojay-resolver-convention plugin (auto-provisions JDK 21 toolchain).
+- demo/docker-compose.yml — MySQL-only service (sales_mysql / mysql:8 / sales_db / 3307:3306 / volume mysql_data).
+- demo/src/main/java/com/example/demo/DemoApplication.java — Spring Boot entrypoint (default, unmodified).
+- demo/src/main/java/com/example/demo/entity/
+  - Role.java — enum CUSTOMER/STAFF/ADMIN
+  - UserStatus.java — enum ACTIVE/LOCKED (account lock/unlock, UC-11)
+  - ProductStatus.java — enum ACTIVE/INACTIVE (INACTIVE = soft-delete, UC-09)
+  - User.java — @Entity "users", matches DB schema; @PrePersist sets createdAt/default status.
+  - Category.java — @Entity "categories", matches DB schema.
+  - Product.java — @Entity "products", @ManyToOne to Category via category_id; matches DB schema; @PrePersist sets default status.
+- demo/src/main/resources/application.properties — server.port, MySQL datasource (localhost:3307/sales_db), spring.jpa.hibernate.ddl-auto=update, show-sql.
+- demo/postman/SalesManagementSystem.postman_collection.json — Postman v2.1 collection skeleton, empty folders for Auth/Category/Product/Cart/Order/Review/Statistics, baseUrl + token collection variables.
+- demo/SRS+Deadline.txt — full SRS + use cases + ERD + 10-day work breakdown (source of truth for planned scope).
+- demo/docs.txt — this persistent memory file.
+
+Note: no repository/service/controller/config packages exist yet — Day 1 scope was project setup + Docker MySQL + entities + test skeleton only, per explicit instruction. These start Day 2.
+
+=== API ENDPOINTS ===
+(Not implemented yet. Planned API groups with prefix /api)
+
+- Auth
+  - Register
+  - Login (JWT)
+  - Role management (CUSTOMER / STAFF / ADMIN)
+
+- Category
+  - CRUD categories
+
+- Product
+  - CRUD products
+  - Search
+  - Filter by category
+  - Filter by price
+
+- Cart
+  - Add item
+  - Update quantity
+  - Remove item
+
+- Order
+  - Create order from cart
+  - Update order status
+    (PENDING / CONFIRMED / SHIPPING / COMPLETED / CANCELLED)
+  - Deduct inventory
+
+- Customer / User Management
+  - View customers
+  - Lock/Unlock customer accounts
+  - Manage Staff/Admin accounts
+
+- Review
+  - Product reviews and ratings
+
+- Statistics
+  - Revenue statistics by day/month/year
+  - Best-selling products
+
+=== DATABASE SCHEMA ===
+
+users
+- id (PK)
+- full_name
+- email (unique)
+- password (BCrypt)
+- phone
+- role (CUSTOMER / STAFF / ADMIN)
+- status
+- created_at
+
+categories
+- id (PK)
+- name
+- description
+
+products
+- id (PK)
+- name
+- category_id (FK → categories.id)
+- price
+- quantity
+- image_url
+- description
+- status
+
+carts / cart_items
+- id (PK)
+- user_id (FK → users.id)
+- product_id (FK → products.id)
+- quantity
+
+orders
+- id (PK)
+- user_id (FK → users.id)
+- total_amount
+- status
+- shipping_address
+- payment_method
+- created_at
+
+order_details
+- id (PK)
+- order_id (FK → orders.id)
+- product_id (FK → products.id)
+- quantity
+- unit_price
+
+reviews
+- id (PK)
+- product_id (FK → products.id)
+- user_id (FK → users.id)
+- rating (1–5)
+- comment
+- created_at
+
+=== FUNCTIONAL REQUIREMENTS SUMMARY ===
+
+Customer (Frontend)
+- Register
+- Login
+- Browse products
+- Search and filter products
+- View product details
+- Manage shopping cart
+- Place orders
+- Make payments
+- Track order status
+- Review products
+- Update personal profile
+
+Admin / Staff (Backend)
+- Manage products
+- Manage categories
+- Manage inventory
+- Manage orders
+- Approve/update order status
+- Manage customers
+- Manage staff/admin accounts
+- Manage permissions
+- Revenue statistics
+
+=== KEY USE CASES ===
+
+UC-06 Place Order & Payment
+
+Preconditions:
+- Customer is logged in.
+- Shopping cart contains products.
+
+Flow:
+- Customer proceeds to checkout.
+- Enters shipping address.
+- Chooses payment method (COD or Bank Transfer).
+- Confirms order.
+- System creates the order.
+- Inventory is deducted.
+
+Exceptions:
+- Product out of stock → remove item from cart.
+- Connection lost → save order as "Pending Processing".
+
+UC-09 Product Management
+
+- Admin can create/update/delete products.
+- Duplicate product name → show warning.
+- Products that already exist in orders cannot be permanently deleted.
+  Use soft delete instead.
+
+UC-10 Order Management
+
+- Admin/Staff approve orders.
+- Update order status.
+- Record status change history.
+- Reject cancellation requests after delivery with a reason.
+
+=== NON-FUNCTIONAL REQUIREMENTS ===
+
+Performance
+- Average API response time < 1 second (demo dataset)
+
+Security
+- BCrypt password hashing
+- JWT authentication
+- Clear role-based authorization
+
+Maintainability
+- Layered architecture
+  Controller → Service → Repository
+
+Deployment
+- Entire project starts with one command:
+  docker-compose up --build
+
+Scalability
+- Standard REST API
+- Easy to extend with new modules or another frontend
+
+UI
+- Responsive design
+- Compatible with Chrome, Edge, and Firefox
+
+=== KEY DECISIONS & RATIONALE ===
+
+- Selected Sales Management System instead of Movie Ticket Booking because the team consists of only 1–2 developers who are new to Spring Boot.
+- The project has moderate complexity, reducing debugging risks (e.g., avoiding real-time seat reservation issues) while still providing enough business logic for a professional SRS and final report.
+- Backend development will always be completed before Frontend so that APIs are stable before UI implementation.
+- Testing will be performed continuously alongside development instead of postponing it until the end.
+- Products that already belong to completed orders will use soft delete rather than hard delete to preserve historical order data.
+
+Session 3 (Day 1 implementation) decisions not previously covered in docs.txt:
+- JDK 21 + Spring Boot 4.1.0 + MySQL 3307 host port + sales_db/root/123456 were given as locked-in config by the user; implemented as specified without deviation. Only JDK 17 is installed locally, so added the `org.gradle.toolchains.foojay-resolver-convention` plugin to settings.gradle so Gradle auto-downloads a JDK 21 toolchain on build — confirmed working (GraalVM CE 21.0.2 was auto-provisioned).
+- `role` on users modeled as a Java enum (Role: CUSTOMER/STAFF/ADMIN) stored via @Enumerated(STRING), not a separate roles table. Why: schema only needs 3 fixed roles with no per-role dynamic permission data; a table would add a join for no current benefit. Revisit only if the project later needs dynamic/configurable roles.
+- Added two new enums not explicit in the original DATABASE SCHEMA text: UserStatus (ACTIVE/LOCKED) and ProductStatus (ACTIVE/INACTIVE). Why: the schema lists a bare `status` column for both users and products, but SRS UC-11 (lock/unlock customer accounts) and UC-09 (soft-delete products with existing orders) require specific status values — enums make those values explicit and type-safe rather than a free-text status string.
+- `products.name` and `categories.name` given DB-level UNIQUE constraints. Why: UC-09 explicitly requires duplicate product names to be rejected with a warning; enforcing uniqueness at the DB layer (in addition to future service-layer validation) prevents race conditions and matches the SRS requirement directly. Applied the same reasoning to categories.name for consistency, since the SRS doesn't call out duplicate categories but there's no legitimate reason to allow two identical category names either.
+- Added Lombok (@Getter/@Setter/@NoArgsConstructor/@AllArgsConstructor/@Builder) to entities instead of hand-written boilerplate. Why: keeps entity classes short and is the de facto standard for Spring Boot + JPA projects; adds compileOnly + annotationProcessor deps only, no runtime cost.
+- spring.jpa.hibernate.ddl-auto=update chosen for Day 1 (Hibernate auto-creates/updates tables from entities). Why: fastest way to iterate on the schema while it's still being designed across Day 1-5; a proper migration tool (e.g. Flyway) should be introduced once the schema stabilizes (flagged in KNOWN ISSUES) since ddl-auto=update is not safe for production.
+- docker-compose.yml placed directly at demo/ (not in a separate /backend subfolder), containing only the `mysql` service for now. Why: the actual repo layout already has the Spring Boot project living at demo/ directly (see the pre-existing FILE/MODULE MAP note/TODO about reconciling the planned /backend+/frontend split) — adding compose here now avoids inventing a folder move mid-Day-1. Frontend/backend services will be added to this same file in Day 5/8 per the schedule; whether to relocate it up a level when /frontend is created is still an open decision (see KNOWN ISSUES).
+- Local verification used `./gradlew bootRun` directly against the Dockerized MySQL (backend not containerized yet) rather than a full docker-compose 3-service run, because Day 1 explicitly excludes building the backend Dockerfile (that's Day 5).
+
+=== KNOWN ISSUES / TODO ===
+
+- A pre-existing, unrelated container named `mysql` (image mysql:5.7.40, used by some other local project, host port 3307) was found already running and conflicting with sales_mysql's port during Day 1 setup. It was stopped (`docker stop mysql`, not removed) with user confirmation to free port 3307. If that other project is needed again, restart it with `docker start mysql` — but note it will conflict with sales_mysql on port 3307 if both run simultaneously; only one can bind 3307 at a time.
+- Docker Desktop was not running at the start of session 3 and had to be launched manually. Also hit a transient Docker Desktop networking glitch where a freshly recreated container's port mapping silently didn't bind (docker port showed nothing, HostConfig showed the binding but NetworkSettings.Ports was empty) until the container was fully removed and recreated (`docker compose down` + `up`) — a plain `docker restart` did not fix it. If port-forwarding to sales_mysql ever silently stops working again, try a full down/up before assuming a config error.
+- sales_mysql container is left running after this session (docker compose up -d mysql, in demo/). To stop it: `cd demo && docker compose down` (safe — data persists in the mysql_data named volume). To bring it back up: `docker compose up -d mysql`.
+- No repository/service/controller layer exists yet (by design — Day 1 scope was entities only). Needed starting Day 2 for the Auth/Category APIs.
+- spring.jpa.hibernate.ddl-auto=update is fine for active development but is not a real migration strategy — consider Flyway/Liquibase once the schema stabilizes (see KEY DECISIONS).
+- carts/cart_items, orders, order_details, reviews entities not created yet — scheduled for Day 3 (cart), Day 4 (orders), Day 5 (reviews) per PLANNED SCHEDULE.
+- Postman collection folders (Auth, Category, Product, Cart, Order, Review, Statistics) are currently empty — requests get added as each API is implemented.
+
+Decisions still pending:
+- Choose React UI framework:
+  - Tailwind CSS
+  - Bootstrap
+
+- Decide product image storage:
+  - Local Docker volume
+  - Cloud storage
+
+- Reconcile planned /backend + /frontend folder layout with the actual on-disk layout (Spring Boot project currently lives directly at demo/, not demo/backend/). Also decide where docker-compose.yml should ultimately live once /frontend exists (stay at demo/, or move up a level to sit beside both frontend and backend folders).
+
+These decisions will be finalized during implementation.
+
+=== PLANNED SCHEDULE ===
+(10 days: 9 working days + 1 buffer day)
+
+Day 1
+- Setup Spring Boot
+- Setup Docker Compose with MySQL
+- Design ERD
+- Create base entities
+- Prepare Postman collection
+
+Day 2
+- JWT Authentication API
+- Authorization
+- Category API
+- Authentication testing
+
+Day 3
+- Product API
+- Shopping Cart API
+- API testing
+
+Day 4
+- Order API
+- Customer/Internal User Management API
+- Order testing
+
+Day 5
+- Statistics API
+- Review API
+- Complete Backend Dockerfile
+- Integration testing
+
+Day 6
+- Frontend setup
+- Main layout
+- Register/Login pages
+- Product list
+- Product detail page
+
+Day 7
+- Shopping cart
+- Checkout
+- Payment
+- Order tracking
+- Product review
+- UI flow testing
+
+Day 8
+- Admin Dashboard
+- Statistics pages
+- Frontend Dockerfile
+- Complete docker-compose (3 services)
+- End-to-end integration testing
+
+Day 9
+- Finalize SRS
+- Complete project report
+- Rehearse project demonstration
+
+Day 10
+- Buffer day for bug fixing and improvements
+
+=== LAST UPDATED ===
+
+10/07/2026 (session 3)
+
+- Executed Day 1 tasks BE-01, BE-02, TEST-01: Gradle project reconfigured for JDK 21/Spring Boot 4.1.0, docker-compose.yml for MySQL added, application.properties wired to MySQL on port 3307, User/Category/Product entities + Role/UserStatus/ProductStatus enums created matching the DB schema, Postman collection skeleton created, and the backend-to-MySQL connection was verified end-to-end (Hibernate auto-created all three tables correctly against a live sales_mysql container).
+
+=== SESSION HISTORY ===
+
+10/07/2026
+
+- Created the SRS document (.docx).
+- Created the project task schedule (.xlsx).
+- Confirmed the project topic: Sales Management System.
+- The project is currently in the documentation phase only; implementation has not yet started.
+
+10/07/2026 (session 2)
+- Replaced prior docs.txt draft with this canonical English version supplied directly by the user (more detailed: functional/non-functional requirements, use cases, pending decisions, planned schedule). Verified against actual repo: demo/ already has a bare Spring Boot Gradle skeleton (Spring Boot 4.1.0, Java 17, DemoApplication.java only) — noted as a clarifying note under CURRENT STATUS and FILE/MODULE MAP rather than altering the user's text, since it doesn't contradict "Not Started" for feature work. Flagged the /backend-/frontend planned layout vs. actual demo/ location as a pending TODO to reconcile. No source code changed.
+
+10/07/2026 (session 3)
+- Implemented Day 1 (BE-01, BE-02, TEST-01) per user's locked-in config (JDK 21, Spring Boot 4.1.0, Gradle, com.example.demo, MySQL sales_db on host port 3307, root/123456): updated build.gradle/settings.gradle (JDK 21 toolchain + foojay auto-provisioning, web/JPA/MySQL/validation/lombok deps), wrote demo/docker-compose.yml (MySQL only), updated application.properties for the DB connection, created User/Category/Product JPA entities + Role/UserStatus/ProductStatus enums matching the schema exactly, created an empty Postman collection skeleton (7 API-group folders), and verified the backend connects to MySQL end-to-end (started sales_mysql, ran bootRun locally, confirmed Hibernate created all tables with correct constraints/FKs via docker exec + SHOW TABLES/DESCRIBE). Hit and resolved a port 3307 conflict with an unrelated pre-existing `mysql:5.7.40` container (stopped it with user's confirmation) and a transient Docker Desktop port-forwarding glitch (fixed via full container recreate). All decisions not already in docs.txt logged under KEY DECISIONS & WHY; open items logged under KNOWN ISSUES / TODO.
+
+10/07/2026 (session 4)
+- Added the "TOKEN & OUTPUT ECONOMY RULES" section (top of file, before PROJECT OVERVIEW) at the user's request, to manage usage limits on the account being used. Rules: suppress/limit streaming output from long-running commands (docker pull/compose up/logs -f, verbose builds), pre-pull images before `docker compose up`, avoid redundant diagnostic commands, form a hypothesis before running confirmation commands, summarize long tool output in chat instead of quoting it, and prefer log-file + tail over streaming for background/long tasks. These rules apply from this session onward (Day 2+).
